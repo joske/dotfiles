@@ -105,7 +105,7 @@ if [ -x /usr/bin/gnome-shell ]; then
 	echo "=> configuring GNOME"
 
 	# extra GNOME packages
-	sudo pacman -S --needed --noconfirm extension-manager dconf-editor gnome-tweaks snapshot
+	sudo pacman -S --needed --noconfirm extension-manager dconf-editor gnome-tweaks snapshot gnome-menus
 
 	dconf write /org/gnome/desktop/interface/accent-color "'blue'"
 	dconf write /org/gnome/desktop/interface/color-scheme "'prefer-dark'"
