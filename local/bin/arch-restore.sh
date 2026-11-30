@@ -4,11 +4,13 @@ set -eu
 
 function has_gui() {
 	# inside a session already?
-	if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+	if [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ]; then
 		return 0
 	fi
 	# otherwise: is there anything to log into?
-	ls /usr/share/wayland-sessions/*.desktop /usr/share/xsessions/*.desktop >/dev/null 2>&1
+	# (one compgen per dir: ls fails if *any* pattern doesn't match)
+	compgen -G '/usr/share/wayland-sessions/*.desktop' >/dev/null ||
+		compgen -G '/usr/share/xsessions/*.desktop' >/dev/null
 }
 
 # base
@@ -17,7 +19,7 @@ sudo sed -i '/^#Color/s/#Color/Color/' /etc/pacman.conf
 sudo pacman -Syu --noconfirm
 sudo pacman -S --needed --noconfirm fish fisher git base-devel ripgrep rustup lazygit tmux neovim ruby yarn npm btop \
 	ranger gdu cpio unrar zip unzip tar gzip bzip2 xz curl wget bc jq tree fzf sccache net-tools man-db less imagemagick exfatprogs \
-	lnav docker docker-compose tree-sitter-cli difftastic ntfsprogs
+	lnav docker docker-compose tree-sitter-cli difftastic ntfsprogs ttf-ubuntu-mono-nerd
 
 # uncomment below if you want to install latex (it downloads 750 MB and installs 2GB)
 # sudo pacman -S --needed --noconfirm texlive-latexextra texlive-fontsextra
@@ -72,7 +74,7 @@ fi
 echo "=> installing GUI apps"
 if has_gui; then
 	sudo pacman -S --needed --noconfirm firefox wl-clipboard xclip xsel seahorse ghex gimp transmission-gtk cups hplip foomatic-db-ppds
-	yay -S --needed --noconfirm mergers ttf-ubuntu-mono-nerd ttf-jetbrains-mono-nerd bitwarden shortwave hplip-plugin
+	yay -S --needed --noconfirm mergers bitwarden shortwave hplip-plugin
 
 	# x86_64 only packages
 	if [ "$(uname -m)" = "x86_64" ]; then
