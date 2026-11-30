@@ -62,7 +62,7 @@ rcup -f -x excl -d "$HOME/Projects/dotfiles"
 if [ ! -d "$HOME/Projects/myPKGBUILDs/" ]; then
 	pushd "$HOME/Projects/" || true
 	git clone https://github.com/joske/myPKGBUILDs
-	pushd myPKGBUILDs
+	pushd myPKGBUILDs/wezterm-git
 	makepkg -siA --noconfirm
 	popd || true
 	popd || true
