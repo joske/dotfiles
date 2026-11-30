@@ -71,8 +71,8 @@ if [ ! -d "$HOME/Projects/myPKGBUILDs/" ]; then
 fi
 
 # GUI apps
-echo "=> installing GUI apps"
 if has_gui; then
+	echo "=> installing GUI apps"
 	sudo pacman -S --needed --noconfirm firefox wl-clipboard xclip xsel seahorse ghex gimp transmission-gtk cups hplip foomatic-db-ppds
 	yay -S --needed --noconfirm mergers bitwarden shortwave hplip-plugin
 
