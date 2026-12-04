@@ -29,7 +29,8 @@ echo "=> installing rust"
 pgrep sccache >/dev/null || sccache --start-server
 rustup install nightly
 rustup default stable
-if [ -d "$HOME/.cargo" ]; then
+mkdir -p "$HOME/.cargo"
+if [ ! -f "$HOME/.cargo/config.toml" ]; then
 	cat >"$HOME/.cargo/config.toml" <<EOF
 [build]
   rustc-wrapper = "/usr/bin/sccache"
@@ -124,6 +125,8 @@ if [ -x /usr/bin/gnome-shell ]; then
 	dconf write /org/gnome/desktop/wm/preferences/auto-raise true
 	dconf write /org/gnome/desktop/peripherals/touchpad/natural-scroll false
 	dconf write /org/gnome/shell/favorite-apps "['org.gnome.Settings.desktop', 'org.gnome.Nautilus.desktop', 'firefox.desktop', 'org.wezfurlong.wezterm.desktop', 'com.github.xeco23.WasIstLos.desktop', 'de.haeckerfelix.Shortwave.desktop', 'bitwarden.desktop']"
+
+	echo "=> installing extensions"
 
 	EXTENSIONS=('dash-to-dock@micxgx.gmail.com' 'logomenu@aryan_k' 'apps-menu@gnome-shell-extensions.gcampax.github.com' 'caffeine@patapon.info'
 		'Vitals@CoreCoding.com' 'clipboard-indicator@tudmotu.com' 'places-menu@gnome-shell-extensions.gcampax.github.com' 'top-bar-organizer@julian.gse.jsts.xyz')
