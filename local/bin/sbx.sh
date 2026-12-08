@@ -83,6 +83,7 @@ if [[ "$LIST" -eq 1 ]]; then
 	exit 0
 fi
 
+REAL_HOME=$(realpath -- "$HOME")
 # resolve and check paths into PATHS; the first one must be a directory
 function resolve_paths() {
 	local arg p
@@ -95,6 +96,11 @@ function resolve_paths() {
 		fi
 		if [[ ! -r "$p" ]]; then
 			echo "Error: '$p' is not readable"
+			exit 1
+		fi
+		# a rw bind of $HOME (or a parent) would replace the sandbox home
+		if [[ "$p" == / || "$REAL_HOME/" == "$p/"* ]]; then
+			echo "Error: refusing to bind '$p', it contains \$HOME"
 			exit 1
 		fi
 		PATHS+=("$p")
@@ -210,6 +216,10 @@ if [[ ${#PATHS[@]} -eq 0 ]]; then
 fi
 [[ "$NO_NET" -eq 1 ]] && SBX_NET=0
 
+if [[ ${#USER_CMD[@]} -gt 0 && ( -n "$AGENT" || ${#AGENT_EXTRA[@]} -gt 0 ) ]]; then
+	echo "Error: -a and -o only apply to the agent, not to '-- ${USER_CMD[0]}'"
+	exit 1
+fi
 if [[ "$DEBUG" -eq 1 ]]; then
 	AGENT_CMD=(bash)
 elif [[ ${#USER_CMD[@]} -gt 0 ]]; then
@@ -371,6 +381,19 @@ if [[ "$SBX_PIPEWIRE" == "1" ]]; then
 		fi
 	done
 fi
+# X11: the server may admit any process of this uid (xhost SI:localuser, e.g.
+# under GDM) through its abstract socket, which the shared netns exposes even
+# with SBX_X11=0, so at least keep apps from finding it by accident
+if [[ "$SBX_X11" == "1" ]]; then
+	# the cookie file may live outside ~ (GDM: /run/user/<uid>/gdm/Xauthority)
+	if [[ -n "${XAUTHORITY:-}" && -f "$XAUTHORITY" ]]; then
+		BWRAP_ARGS+=(--ro-bind "$XAUTHORITY" "$XAUTHORITY")
+	fi
+else
+	BWRAP_ARGS+=(--unsetenv DISPLAY --unsetenv XAUTHORITY)
+fi
+# the session bus socket isn't bound
+BWRAP_ARGS+=(--unsetenv DBUS_SESSION_BUS_ADDRESS)
 if [[ "$SBX_SSH_AGENT" == "1" && -n "${SSH_AUTH_SOCK:-}" ]]; then
 	maybe ro-bind "$HOME/.ssh/id_ed25519.pub"
 	BWRAP_ARGS+=(--ro-bind "$SSH_AUTH_SOCK" "$SSH_AUTH_SOCK" --setenv SSH_AUTH_SOCK "$SSH_AUTH_SOCK")
