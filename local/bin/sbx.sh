@@ -37,6 +37,7 @@ AGENT_EXTRA=()
 SBX_NAME=""
 NO_NET=0
 LIST=0
+VALUE_IDX=0 # index of the last argument consumed as a separate option value
 
 while getopts ":dNLp:s:a:o:" opt; do
 	case "$opt" in
@@ -49,11 +50,16 @@ while getopts ":dNLp:s:a:o:" opt; do
 	o) AGENT_EXTRA+=("$OPTARG") ;;
 	*) usage ;;
 	esac
+	# "-o x" (not "-ox"): the value was the argument just consumed
+	if [[ "$opt" == [psao] && "${*:OPTIND-1:1}" == "$OPTARG" ]]; then
+		VALUE_IDX=$((OPTIND - 1))
+	fi
 done
 # getopts eats a "--" right after the options; keep it so a command without
-# paths ("sbx.sh -p foo -- fish") isn't taken for paths
+# paths ("sbx.sh -p foo -- fish") isn't taken for paths. A "--" that was an
+# option's value ("-o --") doesn't count.
 END_OF_OPTS=0
-if [[ $OPTIND -gt 1 && "${*:OPTIND-1:1}" == "--" ]]; then
+if [[ $OPTIND -gt 1 && "${*:OPTIND-1:1}" == "--" && $VALUE_IDX -ne $((OPTIND - 1)) ]]; then
 	END_OF_OPTS=1
 fi
 shift $((OPTIND - 1))
@@ -82,7 +88,7 @@ function resolve_paths() {
 	local arg p
 	PATHS=()
 	for arg in "$@"; do
-		p=$(realpath "$arg")
+		p=$(realpath -m -- "$arg")
 		if [[ ! -e "$p" ]]; then
 			echo "Error: '$p' does not exist"
 			exit 1
@@ -180,6 +186,19 @@ if [[ -n "${SBX_EXTRA_BINDS+x}" ]]; then
 	echo "Error: SBX_EXTRA_BINDS was merged into SBX_PATHS; move its entries there in $SBX/config"
 	exit 1
 fi
+# relative config paths would depend on the caller's cwd, so reject them
+for p in "${SBX_PATHS[@]}" "${SBX_EXTRA_RO_BINDS[@]}"; do
+	if [[ "$p" != /* ]]; then
+		echo "Error: '$p' in $SBX/config must be an absolute path"
+		exit 1
+	fi
+done
+for p in "${SBX_EXTRA_RO_BINDS[@]}"; do
+	if [[ ! -e "$p" ]]; then
+		echo "Error: SBX_EXTRA_RO_BINDS entry '$p' does not exist"
+		exit 1
+	fi
+done
 # paths (all bound rw, first is the working dir): command line, else SBX_PATHS from config
 if [[ ${#PATHS[@]} -eq 0 ]]; then
 	if [[ ${#SBX_PATHS[@]} -eq 0 ]]; then
@@ -199,7 +218,7 @@ elif [[ ${#USER_CMD[@]} -gt 0 ]]; then
 	# host fish config; -L so symlinked files become real files
 	if [[ "$(basename "${USER_CMD[0]}")" == "fish" && ! -e "$SBX/home/.config/fish" && -d "$HOME/.config/fish" ]]; then
 		mkdir -p "$SBX/home/.config"
-		cp -rL "$HOME/.config/fish" "$SBX/home/.config/fish"
+		cp -RL "$HOME/.config/fish" "$SBX/home/.config/fish"
 		echo "Copied ~/.config/fish into sandbox '$SBX_NAME'"
 	fi
 else
