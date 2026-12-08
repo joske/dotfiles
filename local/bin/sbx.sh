@@ -255,7 +255,7 @@ fi
 # claude rewrites ~/.claude.json via write-temp-then-rename, which fails on a
 # bind-mounted file (EBUSY), so the file itself can't be bound. Move it into
 # ~/.claude (bound as a dir), symlink it, and point CLAUDE_CONFIG_DIR there.
-if [[ ! -L "$HOME/.claude.json" ]]; then
+if [[ -d "$HOME/.claude" && ! -L "$HOME/.claude.json" ]]; then
 	if [[ -f "$HOME/.claude.json" ]]; then
 		if [[ -e "$HOME/.claude/.claude.json" ]]; then
 			echo "Error: ~/.claude.json is a regular file but ~/.claude/.claude.json already exists; resolve manually"
@@ -352,14 +352,16 @@ for entry in "${OPTIN[@]}"; do
 done
 
 # runtime-dir sockets are remapped from the host's XDG_RUNTIME_DIR
+wl_sock=""
 if [[ "$SBX_WAYLAND" == "1" && -n "${WAYLAND_DISPLAY:-}" ]]; then
 	wl_sock="$WAYLAND_DISPLAY"
 	[[ "$wl_sock" == /* ]] || wl_sock="$HOST_RUNTIME_DIR/$wl_sock"
-	if [[ -e "$wl_sock" ]]; then
-		BWRAP_ARGS+=(--bind "$wl_sock" "$RUNTIME_DIR/$(basename "$wl_sock")")
-		BWRAP_ARGS+=(--setenv WAYLAND_DISPLAY "$(basename "$wl_sock")")
-	fi
+fi
+if [[ -n "$wl_sock" && -e "$wl_sock" ]]; then
+	BWRAP_ARGS+=(--bind "$wl_sock" "$RUNTIME_DIR/$(basename "$wl_sock")")
+	BWRAP_ARGS+=(--setenv WAYLAND_DISPLAY "$(basename "$wl_sock")")
 else
+	# not enabled or socket missing: don't leave a dangling WAYLAND_DISPLAY
 	BWRAP_ARGS+=(--unsetenv WAYLAND_DISPLAY)
 fi
 if [[ "$SBX_PIPEWIRE" == "1" ]]; then
