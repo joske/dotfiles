@@ -45,6 +45,24 @@ EOF
 	exit 1
 }
 
+# die "message" ["extra line"...]
+function die() {
+	echo "Error: $1"
+	shift
+	[[ $# -eq 0 ]] || printf '%s\n' "$@"
+	exit 1
+}
+
+# in_list x [list...]: is x one of the list items?
+function in_list() {
+	local x=$1 y
+	shift
+	for y; do
+		[[ "$x" == "$y" ]] && return 0
+	done
+	return 1
+}
+
 SBX_ROOT="${SBX_ROOT:-$HOME/.sandboxes}"
 SESSION_NAME=""
 AGENT=""
@@ -110,26 +128,16 @@ function contains_home() {
 function resolve_paths() {
 	local arg p
 	PATHS=()
-	for arg in "$@"; do
+	for arg; do
 		p=$(realpath -m -- "$arg")
-		if [[ ! -e "$p" ]]; then
-			echo "Error: '$p' does not exist"
-			exit 1
-		fi
-		if [[ ! -r "$p" ]]; then
-			echo "Error: '$p' is not readable"
-			exit 1
-		fi
+		[[ -e "$p" ]] || die "'$p' does not exist"
+		[[ -r "$p" ]] || die "'$p' is not readable"
 		if contains_home "$p"; then
-			echo "Error: refusing to bind '$p', it contains \$HOME"
-			exit 1
+			die "refusing to bind '$p', it contains \$HOME"
 		fi
 		PATHS+=("$p")
 	done
-	if [[ ! -d "${PATHS[0]}" ]]; then
-		echo "Error: first path '${PATHS[0]}' must be a directory"
-		exit 1
-	fi
+	[[ -d "${PATHS[0]}" ]] || die "first path '${PATHS[0]}' must be a directory"
 }
 
 # paths up to "--", the rest is the command
@@ -141,10 +149,7 @@ while [[ $# -gt 0 ]]; do
 		USER_CMD=("$@")
 		break
 	fi
-	if [[ "$1" == -* ]]; then
-		echo "Error: '$1': options must come before paths (use -- to run a command)"
-		exit 1
-	fi
+	[[ "$1" != -* ]] || die "'$1': options must come before paths (use -- to run a command)"
 	CLI_PATHS+=("$1")
 	shift
 done
@@ -163,30 +168,22 @@ if [[ -z "$SBX_NAME" ]]; then
 	SBX_NAME="$(basename "${PATHS[0]}")-$hash"
 fi
 if [[ "$SBX_NAME" == */* || "$SBX_NAME" == "." || "$SBX_NAME" == ".." ]]; then
-	echo "Error: invalid sandbox name '$SBX_NAME'"
-	exit 1
+	die "invalid sandbox name '$SBX_NAME'"
 fi
 
 SBX="$SBX_ROOT/$SBX_NAME"
 # a dir holding just a hand-written config counts as an existing sandbox
 if [[ ${#PATHS[@]} -eq 0 && ! -d "$SBX" ]]; then
-	echo "Error: sandbox '$SBX_NAME' doesn't exist; create it with either:"
-	echo "  $(basename "$0") -p $SBX_NAME <path>..."
-	echo "  mkdir $SBX and put SBX_PATHS=(<path>...) in $SBX/config"
-	exit 1
+	die "sandbox '$SBX_NAME' doesn't exist; create it with either:" \
+		"  $(basename "$0") -p $SBX_NAME <path>..." \
+		"  mkdir $SBX and put SBX_PATHS=(<path>...) in $SBX/config"
 fi
+
 # per-project config (host side only, never bound into the sandbox)
-# shellcheck disable=SC2034 # read indirectly via the OPTIN table
-SBX_X11=0 SBX_GPU=0 SBX_KVM=0 SBX_UDMABUF=0
-SBX_GH=0
-SBX_WAYLAND=0
-SBX_PIPEWIRE=0
-SBX_SSH_AGENT=0
-SBX_NET=1
-SBX_EXTRA_RO_BINDS=()
-SBX_AGENT=claude
-SBX_PATHS=()
-SBX_ENV=() # extra host env vars to pass in, by name
+# shellcheck disable=SC2034 # some are only read indirectly, via the OPTIN table
+SBX_X11=0 SBX_GPU=0 SBX_KVM=0 SBX_UDMABUF=0 SBX_WAYLAND=0 SBX_PIPEWIRE=0
+SBX_SSH_AGENT=0 SBX_GH=0 SBX_NET=1 SBX_AGENT=claude
+SBX_PATHS=() SBX_EXTRA_RO_BINDS=() SBX_ENV=()
 if [[ -f "$SBX/config" ]]; then
 	# a syntax error would otherwise leave the rest of this script half-parsed
 	# (-O extglob: bash -n doesn't run a config's "shopt -s extglob")
@@ -200,40 +197,28 @@ if [[ -f "$SBX/config" ]]; then
 	source "$SBX/config" || true
 fi
 if [[ -n "${SBX_EXTRA_BINDS+x}" ]]; then
-	echo "Error: SBX_EXTRA_BINDS was merged into SBX_PATHS; move its entries there in $SBX/config"
-	exit 1
+	die "SBX_EXTRA_BINDS was merged into SBX_PATHS; move its entries there in $SBX/config"
 fi
 # relative config paths would depend on the caller's cwd, so reject them
 for p in "${SBX_PATHS[@]}" "${SBX_EXTRA_RO_BINDS[@]}"; do
-	if [[ "$p" != /* ]]; then
-		echo "Error: '$p' in $SBX/config must be an absolute path"
-		exit 1
-	fi
+	[[ "$p" == /* ]] || die "'$p' in $SBX/config must be an absolute path"
 done
 for p in "${SBX_EXTRA_RO_BINDS[@]}"; do
-	if [[ ! -e "$p" ]]; then
-		echo "Error: SBX_EXTRA_RO_BINDS entry '$p' does not exist"
-		exit 1
-	fi
+	[[ -e "$p" ]] || die "SBX_EXTRA_RO_BINDS entry '$p' does not exist"
 	if contains_home "$(realpath -- "$p")"; then
-		echo "Error: refusing to bind '$p', it contains \$HOME"
-		exit 1
+		die "refusing to bind '$p', it contains \$HOME"
 	fi
 done
 # paths (all bound rw, first is the working dir): command line, else SBX_PATHS from config
 if [[ ${#PATHS[@]} -eq 0 ]]; then
-	if [[ ${#SBX_PATHS[@]} -eq 0 ]]; then
-		echo "Error: no paths given and no SBX_PATHS in $SBX/config"
-		echo "  add e.g.: SBX_PATHS=(\"\$HOME/Projects/$SBX_NAME\")"
-		exit 1
-	fi
+	[[ ${#SBX_PATHS[@]} -gt 0 ]] || die "no paths given and no SBX_PATHS in $SBX/config" \
+		"  add e.g.: SBX_PATHS=(\"\$HOME/Projects/$SBX_NAME\")"
 	resolve_paths "${SBX_PATHS[@]}"
 fi
 [[ "$NO_NET" -eq 1 ]] && SBX_NET=0
 
-if [[ ${#USER_CMD[@]} -gt 0 && ( -n "$AGENT" || ${#AGENT_EXTRA[@]} -gt 0 ) ]]; then
-	echo "Error: -a and -o only apply to the agent, not to '-- ${USER_CMD[0]}'"
-	exit 1
+if [[ ${#USER_CMD[@]} -gt 0 && (-n "$AGENT" || ${#AGENT_EXTRA[@]} -gt 0) ]]; then
+	die "-a and -o only apply to the agent, not to '-- ${USER_CMD[0]}'"
 fi
 if [[ "$DEBUG" -eq 1 && ${#USER_CMD[@]} -eq 0 ]]; then
 	AGENT_CMD=(bash)
@@ -263,65 +248,65 @@ else
 		[[ -n "$SESSION_NAME" ]] && AGENT_CMD+=(--resume "$SESSION_NAME")
 		;;
 	*)
-		echo "Error: unknown agent '$AGENT' (supported: claude, codex, opencode, omp, gemini)"
-		exit 1
+		die "unknown agent '$AGENT' (supported: claude, codex, opencode, omp, gemini)"
 		;;
 	esac
 	AGENT_CMD+=("${AGENT_EXTRA[@]}")
 fi
 
-# all checks passed: only now touch the disk
-# set up the sandbox dirs (skipped for a dry run, which changes nothing)
-if [[ "$DRYRUN" -eq 0 ]]; then
-if [[ ! -d "$SBX/home" ]]; then
-	mkdir -p "$SBX/home"
-	chmod 700 "$SBX" "$SBX/home"
-	if [[ -f "$HOME/.gitconfig" ]]; then
-		cp "$HOME/.gitconfig" "$SBX/home/.gitconfig"
-	fi
-	echo "Created sandbox '$SBX_NAME' at $SBX"
-fi
-# persistent per-sandbox /tmp (also created for sandboxes made before this existed)
-if [[ ! -d "$SBX/tmp" ]]; then
-	mkdir -p "$SBX/tmp"
-	chmod 1777 "$SBX/tmp"
-fi
-# per-sandbox rw known_hosts, seeded from the host (also fills the empty
-# mount-point file left behind by older versions that bound the host one)
-if [[ ! -s "$SBX/home/.ssh/known_hosts" && -f "$HOME/.ssh/known_hosts" ]]; then
-	mkdir -p "$SBX/home/.ssh"
-	chmod 700 "$SBX/home/.ssh"
-	# the old mount-point file is empty and 0444, so remove instead of overwrite
-	rm -f "$SBX/home/.ssh/known_hosts"
-	cp "$HOME/.ssh/known_hosts" "$SBX/home/.ssh/known_hosts"
-fi
-fi
-# first fish start in this sandbox: seed it with a copy (not a bind) of the
-# host fish config; -L so symlinked files become real files
-if [[ "$DRYRUN" -eq 0 && ${#USER_CMD[@]} -gt 0 && "$(basename "${USER_CMD[0]}")" == "fish" &&
-	! -e "$SBX/home/.config/fish" && -d "$HOME/.config/fish" ]]; then
-	mkdir -p "$SBX/home/.config"
-	cp -RL "$HOME/.config/fish" "$SBX/home/.config/fish"
-	echo "Copied ~/.config/fish into sandbox '$SBX_NAME'"
-fi
-
-# claude rewrites ~/.claude.json via write-temp-then-rename, which fails on a
-# bind-mounted file (EBUSY), so the file itself can't be bound. Move it into
-# ~/.claude (bound as a dir), symlink it, and point CLAUDE_CONFIG_DIR there.
-if [[ "$DRYRUN" -eq 0 && -d "$HOME/.claude" && ! -L "$HOME/.claude.json" ]]; then
-	if [[ -f "$HOME/.claude.json" ]]; then
-		if [[ -e "$HOME/.claude/.claude.json" ]]; then
-			echo "Error: ~/.claude.json is a regular file but ~/.claude/.claude.json already exists; resolve manually"
-			exit 1
+# Everything that writes to disk; only runs once all checks passed, and never
+# for a dry run.
+function setup_sandbox() {
+	if [[ ! -d "$SBX/home" ]]; then
+		mkdir -p "$SBX/home"
+		chmod 700 "$SBX" "$SBX/home"
+		if [[ -f "$HOME/.gitconfig" ]]; then
+			cp "$HOME/.gitconfig" "$SBX/home/.gitconfig"
 		fi
-		mv "$HOME/.claude.json" "$HOME/.claude/.claude.json"
-		ln -s .claude/.claude.json "$HOME/.claude.json"
-		echo "Migrated ~/.claude.json into ~/.claude/ and symlinked"
-	elif [[ -e "$HOME/.claude/.claude.json" ]]; then
-		ln -s .claude/.claude.json "$HOME/.claude.json"
-		echo "Created ~/.claude.json symlink into ~/.claude/"
+		echo "Created sandbox '$SBX_NAME' at $SBX"
 	fi
-fi
+	# persistent per-sandbox /tmp (also created for sandboxes made before this existed)
+	if [[ ! -d "$SBX/tmp" ]]; then
+		mkdir -p "$SBX/tmp"
+		chmod 1777 "$SBX/tmp"
+	fi
+	# per-sandbox rw known_hosts, seeded from the host (also fills the empty
+	# mount-point file left behind by older versions that bound the host one)
+	if [[ ! -s "$SBX/home/.ssh/known_hosts" && -f "$HOME/.ssh/known_hosts" ]]; then
+		mkdir -p "$SBX/home/.ssh"
+		chmod 700 "$SBX/home/.ssh"
+		# the old mount-point file is empty and 0444, so remove instead of overwrite
+		rm -f "$SBX/home/.ssh/known_hosts"
+		cp "$HOME/.ssh/known_hosts" "$SBX/home/.ssh/known_hosts"
+	fi
+	# first fish start in this sandbox: seed it with a copy (not a bind) of the
+	# host fish config; -L so symlinked files become real files
+	if [[ ${#USER_CMD[@]} -gt 0 && "$(basename "${USER_CMD[0]}")" == "fish" &&
+		! -e "$SBX/home/.config/fish" && -d "$HOME/.config/fish" ]]; then
+		mkdir -p "$SBX/home/.config"
+		cp -RL "$HOME/.config/fish" "$SBX/home/.config/fish"
+		echo "Copied ~/.config/fish into sandbox '$SBX_NAME'"
+	fi
+	# claude rewrites ~/.claude.json via write-temp-then-rename, which fails on
+	# a bind-mounted file (EBUSY), so the file itself can't be bound. Move it
+	# into ~/.claude (bound as a dir), symlink it, and point CLAUDE_CONFIG_DIR
+	# there.
+	if [[ -d "$HOME/.claude" && ! -L "$HOME/.claude.json" ]]; then
+		if [[ -f "$HOME/.claude.json" ]]; then
+			if [[ -e "$HOME/.claude/.claude.json" ]]; then
+				# shellcheck disable=SC2088 # a literal ~ in the message
+				die "~/.claude.json is a regular file but ~/.claude/.claude.json already exists; resolve manually"
+			fi
+			mv "$HOME/.claude.json" "$HOME/.claude/.claude.json"
+			ln -s .claude/.claude.json "$HOME/.claude.json"
+			echo "Migrated ~/.claude.json into ~/.claude/ and symlinked"
+		elif [[ -e "$HOME/.claude/.claude.json" ]]; then
+			ln -s .claude/.claude.json "$HOME/.claude.json"
+			echo "Created ~/.claude.json symlink into ~/.claude/"
+		fi
+	fi
+}
+[[ "$DRYRUN" -eq 1 ]] || setup_sandbox
 
 RUNTIME_DIR="/run/user/$(id -u)"
 HOST_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$RUNTIME_DIR}"
@@ -357,12 +342,9 @@ function maybe() {
 	fi
 }
 
-maybe ro-bind /boot
-maybe ro-bind /usr
-maybe ro-bind /etc
-maybe ro-bind /opt
-maybe ro-bind /sys
-maybe ro-bind /var
+for p in /boot /usr /etc /opt /sys /var; do
+	maybe ro-bind "$p"
+done
 BWRAP_ARGS+=(--symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64)
 
 maybe ro-bind "/run/systemd/resolve"
@@ -403,7 +385,7 @@ for d in "${AGENT_DIRS[@]}"; do
 			echo "Warning: not binding '$t' (target of $link): too broad" >&2
 			continue
 		fi
-		[[ " ${LINK_TARGETS[*]} " == *" $t "* ]] || LINK_TARGETS+=("$t")
+		in_list "$t" "${LINK_TARGETS[@]}" || LINK_TARGETS+=("$t")
 	done < <(find "$d" -maxdepth 2 -type l -print0 2>/dev/null)
 done
 
@@ -426,14 +408,12 @@ for entry in "${OPTIN[@]}"; do
 done
 
 # runtime-dir sockets are remapped from the host's XDG_RUNTIME_DIR
-wl_sock=""
 if [[ "$SBX_WAYLAND" == "1" && -n "${WAYLAND_DISPLAY:-}" ]]; then
 	wl_sock="$WAYLAND_DISPLAY"
 	[[ "$wl_sock" == /* ]] || wl_sock="$HOST_RUNTIME_DIR/$wl_sock"
-fi
-if [[ -n "$wl_sock" && -e "$wl_sock" ]]; then
-	BWRAP_ARGS+=(--bind "$wl_sock" "$RUNTIME_DIR/$(basename "$wl_sock")")
-	BWRAP_ARGS+=(--setenv WAYLAND_DISPLAY "$(basename "$wl_sock")")
+	if [[ -e "$wl_sock" ]]; then
+		BWRAP_ARGS+=(--bind "$wl_sock" "$RUNTIME_DIR/${wl_sock##*/}" --setenv WAYLAND_DISPLAY "${wl_sock##*/}")
+	fi
 fi
 if [[ "$SBX_PIPEWIRE" == "1" ]]; then
 	for s in pipewire-0 pipewire-0-manager; do
@@ -445,24 +425,20 @@ fi
 # X11: the server may admit any process of this uid (xhost SI:localuser, e.g.
 # under GDM) through its abstract socket, which the shared netns exposes even
 # with SBX_X11=0; leaving DISPLAY out (env allowlist below) at least keeps apps
-# from finding it by accident
-# the cookie file may live outside ~ (GDM: /run/user/<uid>/gdm/Xauthority)
+# from finding it by accident.
+# The cookie file may live outside ~ (GDM: /run/user/<uid>/gdm/Xauthority).
 if [[ "$SBX_X11" == "1" && -n "${XAUTHORITY:-}" && -f "$XAUTHORITY" ]]; then
 	BWRAP_ARGS+=(--ro-bind "$XAUTHORITY" "$XAUTHORITY")
 fi
 SSH_BOUND=0
-if [[ "$SBX_SSH_AGENT" == "1" ]]; then
-	if [[ -S "${SSH_AUTH_SOCK:-}" ]]; then
-		maybe ro-bind "$HOME/.ssh/id_ed25519.pub"
-		BWRAP_ARGS+=(--ro-bind "$SSH_AUTH_SOCK" "$SSH_AUTH_SOCK")
-		SSH_BOUND=1
-	else
-		if [[ -n "${SSH_AUTH_SOCK:-}" ]]; then
-			echo "Warning: SBX_SSH_AGENT=1 but no agent socket at '$SSH_AUTH_SOCK'; starting without it" >&2
-		else
-			echo "Warning: SBX_SSH_AGENT=1 but SSH_AUTH_SOCK is unset; starting without it" >&2
-		fi
-	fi
+if [[ "$SBX_SSH_AGENT" == "1" && -S "${SSH_AUTH_SOCK:-}" ]]; then
+	maybe ro-bind "$HOME/.ssh/id_ed25519.pub"
+	BWRAP_ARGS+=(--ro-bind "$SSH_AUTH_SOCK" "$SSH_AUTH_SOCK")
+	SSH_BOUND=1
+elif [[ "$SBX_SSH_AGENT" == "1" && -n "${SSH_AUTH_SOCK:-}" ]]; then
+	echo "Warning: SBX_SSH_AGENT=1 but no agent socket at '$SSH_AUTH_SOCK'; starting without it" >&2
+elif [[ "$SBX_SSH_AGENT" == "1" ]]; then
+	echo "Warning: SBX_SSH_AGENT=1 but SSH_AUTH_SOCK is unset; starting without it" >&2
 fi
 [[ "$SBX_NET" == "0" ]] && BWRAP_ARGS+=(--unshare-net)
 # host gh login: hand over the token (works with keyring storage too); exported
@@ -477,25 +453,18 @@ elif [[ "$SBX_GH" == "1" ]]; then
 	fi
 fi
 
-# project paths (rw), extra ro binds and agent-config link targets (rw),
-# parents before children so the more specific bind wins: an ro subdir of a
-# project stays ro, a project inside an ro parent stays rw
-BINDS=()
-for p in "${PATHS[@]}" "${LINK_TARGETS[@]}"; do
-	BINDS+=("bind $p")
-done
-for p in "${SBX_EXTRA_RO_BINDS[@]}"; do
-	BINDS+=("ro-bind $p")
-done
-while IFS= read -r line; do
-	kind=${line%% *}
-	p=${line#* }
+# project paths (rw), agent-config link targets (rw) and extra ro binds,
+# parents before children (stable sort on the number of slashes) so the more
+# specific bind wins: an ro subdir of a project stays ro, a project inside an
+# ro parent stays rw
+while IFS=$'\t' read -r _ kind p; do
 	BWRAP_ARGS+=("--$kind" "$p" "$p")
-done < <(for b in "${BINDS[@]}"; do
-	p=${b#* }
-	slashes=${p//[^\/]/}
-	printf '%d\t%s\n' "${#slashes}" "$b"
-done | sort -n -s -k1,1 | cut -f2-)
+done < <(
+	{
+		printf 'bind\t%s\n' "${PATHS[@]}" "${LINK_TARGETS[@]}"
+		[[ ${#SBX_EXTRA_RO_BINDS[@]} -eq 0 ]] || printf 'ro-bind\t%s\n' "${SBX_EXTRA_RO_BINDS[@]}"
+	} | awk -F'\t' '{ s = $2; print gsub("/", "/", s) "\t" $0 }' | sort -n -s -k1,1
+)
 
 BWRAP_ARGS+=(--chdir "${PATHS[0]}" --die-with-parent -- "${AGENT_CMD[@]}")
 
@@ -509,7 +478,7 @@ ENV_KEEP=(HOME PATH USER LOGNAME SHELL TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_
 [[ "$SBX_GH" == "1" ]] && ENV_KEEP+=(GH_TOKEN)
 for v in $(compgen -e); do
 	# shellcheck disable=SC2163 # un-export the variable named by $v
-	[[ "$v" == LC_* || " ${ENV_KEEP[*]} " == *" $v "* ]] || export -n "$v"
+	[[ "$v" == LC_* ]] || in_list "$v" "${ENV_KEEP[@]}" || export -n "$v"
 done
 # exported functions (BASH_FUNC_*) aren't listed by compgen -e
 while read -r _ _ f; do
@@ -520,15 +489,22 @@ done < <(declare -Fx)
 # human-readable view of BWRAP_ARGS plus what the sandbox gets (-n/-d);
 # env lists names only, never values
 function bind_note() {
-	local d=$1 x
-	[[ "$d" == "$HOME" ]] && { echo "sandbox home"; return; }
-	[[ "$d" == /tmp ]] && { echo "sandbox tmp"; return; }
-	[[ "$d" == "${PATHS[0]}" ]] && { echo "project, cwd"; return; }
-	for x in "${PATHS[@]}"; do [[ "$d" == "$x" ]] && { echo "project"; return; }; done
-	for x in "${SBX_EXTRA_RO_BINDS[@]}"; do [[ "$d" == "$x" ]] && { echo "extra ro"; return; }; done
-	for x in "${AGENT_DIRS[@]}"; do [[ "$d" == "$x" ]] && { echo "agent config, shared"; return; }; done
-	for x in "${LINK_TARGETS[@]}"; do [[ "$d" == "$x" ]] && { echo "agent config link target, shared"; return; }; done
-	return 0
+	local d=$1
+	if [[ "$d" == "$HOME" ]]; then
+		echo "sandbox home"
+	elif [[ "$d" == /tmp ]]; then
+		echo "sandbox tmp"
+	elif [[ "$d" == "${PATHS[0]}" ]]; then
+		echo "project, cwd"
+	elif in_list "$d" "${PATHS[@]}"; then
+		echo "project"
+	elif in_list "$d" "${SBX_EXTRA_RO_BINDS[@]}"; then
+		echo "extra ro"
+	elif in_list "$d" "${AGENT_DIRS[@]}"; then
+		echo "agent config, shared"
+	elif in_list "$d" "${LINK_TARGETS[@]}"; then
+		echo "agent config link target, shared"
+	fi
 }
 function print_layout() {
 	local i=0 a kind src dest note net=on ns=() envs=() cmd=() cwd=""
@@ -564,7 +540,7 @@ function print_layout() {
 			cwd=${BWRAP_ARGS[i + 1]}
 			i=$((i + 2))
 			;;
-		--unsetenv | --perms) i=$((i + 2)) ;;
+		--perms) i=$((i + 2)) ;;
 		--unshare-* | --new-session)
 			[[ "$a" == --unshare-net ]] && net=off
 			ns+=("${a#--}")
@@ -583,12 +559,9 @@ function print_layout() {
 	printf ' %q' "${cmd[@]}"
 	echo
 }
-if [[ "$DRYRUN" -eq 1 ]]; then
-	print_layout
-	exit 0
-fi
-if [[ "$DEBUG" -eq 1 ]]; then
+if [[ "$DRYRUN" -eq 1 || "$DEBUG" -eq 1 ]]; then
 	print_layout
 fi
+[[ "$DRYRUN" -eq 0 ]] || exit 0
 
 exec bwrap "${BWRAP_ARGS[@]}"
