@@ -4,6 +4,10 @@
 # $SBX_ROOT/<name>/home and /tmp at $SBX_ROOT/<name>/tmp;
 # $SBX_ROOT/<name>/config is sourced on the host and is never visible inside
 # the sandbox.
+#
+# Note: this is not a jail. Agents make mistakes in their tool calls.
+# The purpose of this script is to limit the damage mistakes can cause.
+# Not to protect against malicious software. Use proper isolation for that.
 
 set -euo pipefail
 
