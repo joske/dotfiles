@@ -285,8 +285,8 @@ function setup_sandbox() {
     fi
     # first fish start in this sandbox: seed it with a copy (not a bind) of the
     # host fish config; -L so symlinked files become real files
-    if [[ ${#USER_CMD[@]} -gt 0 && "$(basename "${USER_CMD[0]}")" == "fish" &&
-    ! -e "$SBX/home/.config/fish" && -d "$HOME/.config/fish" ]]; then
+    if [[ ${#USER_CMD[@]} -gt 0 && "$(basename "${USER_CMD[0]}")" == "fish" ]] &&
+        [[ ! -e "$SBX/home/.config/fish" && -d "$HOME/.config/fish" ]]; then
         mkdir -p "$SBX/home/.config"
         cp -RL "$HOME/.config/fish" "$SBX/home/.config/fish"
         echo "Copied ~/.config/fish into sandbox '$SBX_NAME'"
