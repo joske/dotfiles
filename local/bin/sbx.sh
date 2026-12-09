@@ -18,7 +18,9 @@ Usage: $0 [-dnN] [-p name] [-s session] [-a agent] [-o arg]... [path...] [-- cmd
   -a agent: 'claude' (default), 'codex', 'opencode', 'omp' or 'gemini';
             default can be set with SBX_AGENT=... in config
   -d: debug: print the sandbox layout and run bash (or the -- cmd)
-  -n: dry run: print the sandbox layout and exit, changing nothing
+  -n: dry run: print the sandbox layout and exit; sbx itself changes
+      nothing, but the config is still sourced (it's bash, so any commands
+      in it do run)
   -N: no network (--unshare-net), same as SBX_NET=0 in config
   -p name: sandbox name (default: the -s session name if no paths are given,
            else <basename>-<sha256(realpath)[:8]> of first path)
