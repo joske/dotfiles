@@ -189,7 +189,8 @@ SBX_PATHS=()
 SBX_ENV=() # extra host env vars to pass in, by name
 if [[ -f "$SBX/config" ]]; then
 	# a syntax error would otherwise leave the rest of this script half-parsed
-	if ! bash -n "$SBX/config"; then
+	# (-O extglob: bash -n doesn't run a config's "shopt -s extglob")
+	if ! bash -O extglob -n "$SBX/config"; then
 		echo "Error: syntax error in $SBX/config" >&2
 		exit 1
 	fi
@@ -456,7 +457,11 @@ if [[ "$SBX_SSH_AGENT" == "1" ]]; then
 		BWRAP_ARGS+=(--ro-bind "$SSH_AUTH_SOCK" "$SSH_AUTH_SOCK")
 		SSH_BOUND=1
 	else
-		echo "Warning: SBX_SSH_AGENT=1 but no agent socket at '${SSH_AUTH_SOCK:-}'; starting without it" >&2
+		if [[ -n "${SSH_AUTH_SOCK:-}" ]]; then
+			echo "Warning: SBX_SSH_AGENT=1 but no agent socket at '$SSH_AUTH_SOCK'; starting without it" >&2
+		else
+			echo "Warning: SBX_SSH_AGENT=1 but SSH_AUTH_SOCK is unset; starting without it" >&2
+		fi
 	fi
 fi
 [[ "$SBX_NET" == "0" ]] && BWRAP_ARGS+=(--unshare-net)
