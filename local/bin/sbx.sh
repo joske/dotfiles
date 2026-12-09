@@ -17,7 +17,7 @@ Usage: $0 [-dN] [-p name] [-s session] [-a agent] [-o arg]... [path...] [-- cmd 
   -- cmd: run cmd (e.g. fish) instead of the agent
   -a agent: 'claude' (default), 'codex', 'opencode', 'omp' or 'gemini';
             default can be set with SBX_AGENT=... in config
-  -d: debug: print bwrap args and run bash
+  -d: debug: print bwrap args and run bash (or the -- cmd)
   -N: no network (--unshare-net), same as SBX_NET=0 in config
   -p name: sandbox name (default: the -s session name if no paths are given,
            else <basename>-<sha256(realpath)[:8]> of first path)
@@ -84,6 +84,10 @@ if [[ "$LIST" -eq 1 ]]; then
 fi
 
 REAL_HOME=$(realpath -- "$HOME")
+# a bind of $HOME (or a parent) would cover the sandbox home with the host's
+function contains_home() {
+	[[ "$1" == / || "$REAL_HOME/" == "$1/"* ]]
+}
 # resolve and check paths into PATHS; the first one must be a directory
 function resolve_paths() {
 	local arg p
@@ -98,8 +102,7 @@ function resolve_paths() {
 			echo "Error: '$p' is not readable"
 			exit 1
 		fi
-		# a rw bind of $HOME (or a parent) would replace the sandbox home
-		if [[ "$p" == / || "$REAL_HOME/" == "$p/"* ]]; then
+		if contains_home "$p"; then
 			echo "Error: refusing to bind '$p', it contains \$HOME"
 			exit 1
 		fi
@@ -119,6 +122,10 @@ while [[ $# -gt 0 ]]; do
 		shift
 		USER_CMD=("$@")
 		break
+	fi
+	if [[ "$1" == -* ]]; then
+		echo "Error: '$1': options must come before paths (use -- to run a command)"
+		exit 1
 	fi
 	CLI_PATHS+=("$1")
 	shift
@@ -184,9 +191,12 @@ SBX_NET=1
 SBX_EXTRA_RO_BINDS=()
 SBX_AGENT=claude
 SBX_PATHS=()
+SBX_ENV=() # extra host env vars to pass in, by name
 if [[ -f "$SBX/config" ]]; then
+	# its exit status is that of its last line, which is often a false
+	# "cond && SBX_X=1"; that must not abort the script (set -e)
 	# shellcheck source=/dev/null
-	source "$SBX/config"
+	source "$SBX/config" || true
 fi
 if [[ -n "${SBX_EXTRA_BINDS+x}" ]]; then
 	echo "Error: SBX_EXTRA_BINDS was merged into SBX_PATHS; move its entries there in $SBX/config"
@@ -202,6 +212,10 @@ done
 for p in "${SBX_EXTRA_RO_BINDS[@]}"; do
 	if [[ ! -e "$p" ]]; then
 		echo "Error: SBX_EXTRA_RO_BINDS entry '$p' does not exist"
+		exit 1
+	fi
+	if contains_home "$(realpath -- "$p")"; then
+		echo "Error: refusing to bind '$p', it contains \$HOME"
 		exit 1
 	fi
 done
@@ -220,7 +234,7 @@ if [[ ${#USER_CMD[@]} -gt 0 && ( -n "$AGENT" || ${#AGENT_EXTRA[@]} -gt 0 ) ]]; t
 	echo "Error: -a and -o only apply to the agent, not to '-- ${USER_CMD[0]}'"
 	exit 1
 fi
-if [[ "$DEBUG" -eq 1 ]]; then
+if [[ "$DEBUG" -eq 1 && ${#USER_CMD[@]} -eq 0 ]]; then
 	AGENT_CMD=(bash)
 elif [[ ${#USER_CMD[@]} -gt 0 ]]; then
 	AGENT_CMD=("${USER_CMD[@]}")
@@ -297,8 +311,7 @@ BWRAP_ARGS=(
 	--setenv XDG_RUNTIME_DIR "$RUNTIME_DIR"
 	--setenv CLAUDE_CONFIG_DIR "$HOME/.claude"
 	--setenv GIT_SSH_COMMAND "ssh -F /dev/null"
-	--unsetenv RUSTC_WRAPPER # don't inherit a host wrapper; set one in the sandbox's ~/.cargo if wanted
-	--setenv PATH "$HOME/.cargo/bin:$HOME/.local/bin:/usr/bin:/bin"
+	--setenv PATH "$HOME/.cargo/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 )
 
 # --new-session guards against TIOCSTI injection into the host terminal, but it
@@ -330,18 +343,39 @@ maybe bind "$HOME/.e16"
 
 # Deliberate exception: agent config/auth/sessions are shared with the host
 # (and thus between all sandboxes) so login and session resume keep working.
-maybe bind "$HOME/.codex"
-maybe bind "$HOME/.gemini"
-maybe bind "$HOME/.claude"                  # also holds the ~/.claude.json symlink target
-maybe bind "$HOME/Projects/dotfiles/claude" # target of ~/.claude/{settings.json,CLAUDE.md} symlinks
-maybe bind "$HOME/.local/bin/claude"
-maybe bind "$HOME/.local/share/claude"
-maybe bind "$HOME/.local/state/claude"
-maybe bind "$HOME/.omp"
-maybe bind "$HOME/.config/omp"
-maybe bind "$HOME/.config/opencode"
-maybe bind "$HOME/.local/share/opencode"
-maybe bind "$HOME/.local/state/opencode"
+AGENT_DIRS=(
+	"$HOME/.codex"
+	"$HOME/.gemini"
+	"$HOME/.claude" # also holds the ~/.claude.json symlink target
+	"$HOME/.local/bin/claude"
+	"$HOME/.local/share/claude"
+	"$HOME/.local/state/claude"
+	"$HOME/.omp"
+	"$HOME/.config/omp"
+	"$HOME/.config/opencode"
+	"$HOME/.local/share/opencode"
+	"$HOME/.local/state/opencode"
+)
+LINK_TARGETS=()
+for d in "${AGENT_DIRS[@]}"; do
+	maybe bind "$d"
+	# config symlinked from elsewhere (e.g. ~/.claude/settings.json -> a
+	# dotfiles repo) would dangle inside, so bind the link targets. A linked
+	# file needs its whole dir: agents save via write-temp-then-rename, which
+	# fails on a bind-mounted file. That exposes the file's siblings too, so
+	# refuse $HOME and its hidden top-level dirs (~/.ssh, ~/.gnupg, ~/.config).
+	[[ -d "$d" && ! -L "$d" ]] || continue
+	while IFS= read -r -d '' link; do
+		t=$(realpath -e -- "$link" 2>/dev/null) || continue
+		[[ "$t" != "$d"/* ]] || continue
+		[[ -d "$t" ]] || t=$(dirname -- "$t")
+		if contains_home "$t" || [[ "$t" == "$REAL_HOME"/.* && "$t" != "$REAL_HOME"/.*/* ]]; then
+			echo "Warning: not binding '$t' (target of $link): too broad" >&2
+			continue
+		fi
+		[[ " ${LINK_TARGETS[*]} " == *" $t "* ]] || LINK_TARGETS+=("$t")
+	done < <(find "$d" -maxdepth 2 -type l -print0 2>/dev/null)
+done
 
 # opt-in binds: "<config var> <kind> <path>"
 OPTIN=(
@@ -370,9 +404,6 @@ fi
 if [[ -n "$wl_sock" && -e "$wl_sock" ]]; then
 	BWRAP_ARGS+=(--bind "$wl_sock" "$RUNTIME_DIR/$(basename "$wl_sock")")
 	BWRAP_ARGS+=(--setenv WAYLAND_DISPLAY "$(basename "$wl_sock")")
-else
-	# not enabled or socket missing: don't leave a dangling WAYLAND_DISPLAY
-	BWRAP_ARGS+=(--unsetenv WAYLAND_DISPLAY)
 fi
 if [[ "$SBX_PIPEWIRE" == "1" ]]; then
 	for s in pipewire-0 pipewire-0-manager; do
@@ -383,22 +414,15 @@ if [[ "$SBX_PIPEWIRE" == "1" ]]; then
 fi
 # X11: the server may admit any process of this uid (xhost SI:localuser, e.g.
 # under GDM) through its abstract socket, which the shared netns exposes even
-# with SBX_X11=0, so at least keep apps from finding it by accident
-if [[ "$SBX_X11" == "1" ]]; then
-	# the cookie file may live outside ~ (GDM: /run/user/<uid>/gdm/Xauthority)
-	if [[ -n "${XAUTHORITY:-}" && -f "$XAUTHORITY" ]]; then
-		BWRAP_ARGS+=(--ro-bind "$XAUTHORITY" "$XAUTHORITY")
-	fi
-else
-	BWRAP_ARGS+=(--unsetenv DISPLAY --unsetenv XAUTHORITY)
+# with SBX_X11=0; leaving DISPLAY out (env allowlist below) at least keeps apps
+# from finding it by accident
+# the cookie file may live outside ~ (GDM: /run/user/<uid>/gdm/Xauthority)
+if [[ "$SBX_X11" == "1" && -n "${XAUTHORITY:-}" && -f "$XAUTHORITY" ]]; then
+	BWRAP_ARGS+=(--ro-bind "$XAUTHORITY" "$XAUTHORITY")
 fi
-# the session bus socket isn't bound
-BWRAP_ARGS+=(--unsetenv DBUS_SESSION_BUS_ADDRESS)
 if [[ "$SBX_SSH_AGENT" == "1" && -n "${SSH_AUTH_SOCK:-}" ]]; then
 	maybe ro-bind "$HOME/.ssh/id_ed25519.pub"
-	BWRAP_ARGS+=(--ro-bind "$SSH_AUTH_SOCK" "$SSH_AUTH_SOCK" --setenv SSH_AUTH_SOCK "$SSH_AUTH_SOCK")
-else
-	BWRAP_ARGS+=(--unsetenv SSH_AUTH_SOCK)
+	BWRAP_ARGS+=(--ro-bind "$SSH_AUTH_SOCK" "$SSH_AUTH_SOCK")
 fi
 [[ "$SBX_NET" == "0" ]] && BWRAP_ARGS+=(--unshare-net)
 # host gh login: hand over the token (works with keyring storage too); exported
@@ -409,20 +433,42 @@ if [[ "$SBX_GH" == "1" ]]; then
 	else
 		echo "Warning: SBX_GH=1 but 'gh auth token' failed on the host; gh won't be logged in" >&2
 	fi
-else
-	unset GH_TOKEN GITHUB_TOKEN # don't leak a token from the host environment
 fi
 
+# project paths (rw), extra ro binds and agent-config link targets (rw),
+# parents before children so the more specific bind wins: an ro subdir of a
+# project stays ro, a project inside an ro parent stays rw
+BINDS=()
+for p in "${PATHS[@]}" "${LINK_TARGETS[@]}"; do
+	BINDS+=("bind $p")
+done
 for p in "${SBX_EXTRA_RO_BINDS[@]}"; do
-	BWRAP_ARGS+=(--ro-bind "$p" "$p")
+	BINDS+=("ro-bind $p")
 done
-
-# now bind all argument paths
-for p in "${PATHS[@]}"; do
-	BWRAP_ARGS+=(--bind "$p" "$p")
-done
+while IFS= read -r line; do
+	kind=${line%% *}
+	p=${line#* }
+	BWRAP_ARGS+=("--$kind" "$p" "$p")
+done < <(for b in "${BINDS[@]}"; do
+	p=${b#* }
+	slashes=${p//[^\/]/}
+	printf '%d\t%s\n' "${#slashes}" "$b"
+done | sort -n -s -k1,1 | cut -f2-)
 
 BWRAP_ARGS+=(--chdir "${PATHS[0]}" --die-with-parent -- "${AGENT_CMD[@]}")
+
+# Pass only an allowlist of the host environment, so host tool settings
+# (CARGO_HOME, VIRTUAL_ENV, ...) and stray secrets stay out. Un-exported here
+# rather than --clearenv/--setenv so values never end up in bwrap's argv.
+ENV_KEEP=(HOME PATH USER LOGNAME SHELL TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION
+	LANG LANGUAGE TZ EDITOR VISUAL PAGER NO_COLOR "${SBX_ENV[@]}")
+[[ "$SBX_X11" == "1" ]] && ENV_KEEP+=(DISPLAY XAUTHORITY)
+[[ "$SBX_SSH_AGENT" == "1" ]] && ENV_KEEP+=(SSH_AUTH_SOCK)
+[[ "$SBX_GH" == "1" ]] && ENV_KEEP+=(GH_TOKEN)
+for v in $(compgen -e); do
+	# shellcheck disable=SC2163 # un-export the variable named by $v
+	[[ "$v" == LC_* || " ${ENV_KEEP[*]} " == *" $v "* ]] || export -n "$v"
+done
 
 if [[ "$DEBUG" -eq 1 ]]; then
 	echo "SANDBOX: $SBX"
