@@ -3,13 +3,6 @@
         "sessionUrl": false
     },
     "model": "opus[1m]",
-    "enabledPlugins": {
-        "rust-analyzer-lsp@claude-plugins-official": true
-    },
-    "awaySummaryEnabled": false,
-    "skipDangerousModePermissionPrompt": false,
-    "theme": "dark",
-    "agentPushNotifEnabled": true,
     "hooks": {
         "SessionStart": [
             {
@@ -23,5 +16,14 @@
                 ]
             }
         ]
-    }
+    },
+    "enabledPlugins": {
+        "rust-analyzer-lsp@claude-plugins-official": true,
+        "clangd-lsp@claude-plugins-official": true
+    },
+    "awaySummaryEnabled": false,
+    "skipDangerousModePermissionPrompt": true,
+    "theme": "dark",
+    "idleCompaction": false,
+    "agentPushNotifEnabled": true
 }
