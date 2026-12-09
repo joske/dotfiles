@@ -4,5 +4,8 @@
   },
   "fullscreenPowerMenu": {
     "enabled": true
+  },
+  "dankDesktopWeather": {
+    "enabled": false
   }
 }
