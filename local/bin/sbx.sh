@@ -27,7 +27,20 @@ Usage: $0 [-dnN] [-p name] [-s session] [-a agent] [-o arg]... [path...] [-- cmd
   -L: list existing sandboxes and exit
   -s session: resume this agent session
   -o arg: extra argument appended to the agent command, may be repeated
-Sandboxes live in \${SBX_ROOT:-\$HOME/.sandboxes}/<name>/{home,config}
+Sandboxes live in \${SBX_ROOT:-\$HOME/.sandboxes}/<name>/{home,tmp,config}
+
+config (bash, sourced on the host; never visible inside):
+  SBX_PATHS=(/abs/path ...)        rw binds, first is the cwd (if no paths given)
+  SBX_EXTRA_RO_BINDS=(/abs/path ...)  ro binds
+  SBX_AGENT=claude                 default agent (-a overrides)
+  SBX_NET=0                        no network (like -N)
+  SBX_X11=1 SBX_WAYLAND=1 SBX_PIPEWIRE=1 SBX_GPU=1 SBX_KVM=1 SBX_UDMABUF=1
+  SBX_SSH_AGENT=1                  agent socket + ~/.ssh/id_ed25519.pub
+  SBX_GH=1                         host gh login, passed as GH_TOKEN
+  SBX_ENV=(NAME ...)               host env vars to pass in. Only an allowlist
+                                   (TERM, LANG, LC_*, ...) passes by default, so
+                                   e.g. ANTHROPIC_API_KEY or GITHUB_TOKEN must
+                                   be listed here
 EOF
 	exit 1
 }
@@ -162,32 +175,6 @@ if [[ ${#PATHS[@]} -eq 0 && ! -d "$SBX" ]]; then
 	echo "  mkdir $SBX and put SBX_PATHS=(<path>...) in $SBX/config"
 	exit 1
 fi
-# set up the sandbox dirs (skipped for a dry run, which changes nothing)
-if [[ "$DRYRUN" -eq 0 ]]; then
-if [[ ! -d "$SBX/home" ]]; then
-	mkdir -p "$SBX/home"
-	chmod 700 "$SBX" "$SBX/home"
-	if [[ -f "$HOME/.gitconfig" ]]; then
-		cp "$HOME/.gitconfig" "$SBX/home/.gitconfig"
-	fi
-	echo "Created sandbox '$SBX_NAME' at $SBX"
-fi
-# persistent per-sandbox /tmp (also created for sandboxes made before this existed)
-if [[ ! -d "$SBX/tmp" ]]; then
-	mkdir -p "$SBX/tmp"
-	chmod 1777 "$SBX/tmp"
-fi
-# per-sandbox rw known_hosts, seeded from the host (also fills the empty
-# mount-point file left behind by older versions that bound the host one)
-if [[ ! -s "$SBX/home/.ssh/known_hosts" && -f "$HOME/.ssh/known_hosts" ]]; then
-	mkdir -p "$SBX/home/.ssh"
-	chmod 700 "$SBX/home/.ssh"
-	# the old mount-point file is empty and 0444, so remove instead of overwrite
-	rm -f "$SBX/home/.ssh/known_hosts"
-	cp "$HOME/.ssh/known_hosts" "$SBX/home/.ssh/known_hosts"
-fi
-fi
-
 # per-project config (host side only, never bound into the sandbox)
 # shellcheck disable=SC2034 # read indirectly via the OPTIN table
 SBX_X11=0 SBX_GPU=0 SBX_KVM=0 SBX_UDMABUF=0
@@ -201,6 +188,11 @@ SBX_AGENT=claude
 SBX_PATHS=()
 SBX_ENV=() # extra host env vars to pass in, by name
 if [[ -f "$SBX/config" ]]; then
+	# a syntax error would otherwise leave the rest of this script half-parsed
+	if ! bash -n "$SBX/config"; then
+		echo "Error: syntax error in $SBX/config" >&2
+		exit 1
+	fi
 	# its exit status is that of its last line, which is often a false
 	# "cond && SBX_X=1"; that must not abort the script (set -e)
 	# shellcheck source=/dev/null
@@ -246,13 +238,6 @@ if [[ "$DEBUG" -eq 1 && ${#USER_CMD[@]} -eq 0 ]]; then
 	AGENT_CMD=(bash)
 elif [[ ${#USER_CMD[@]} -gt 0 ]]; then
 	AGENT_CMD=("${USER_CMD[@]}")
-	# first fish start in this sandbox: seed it with a copy (not a bind) of the
-	# host fish config; -L so symlinked files become real files
-	if [[ "$DRYRUN" -eq 0 && "$(basename "${USER_CMD[0]}")" == "fish" && ! -e "$SBX/home/.config/fish" && -d "$HOME/.config/fish" ]]; then
-		mkdir -p "$SBX/home/.config"
-		cp -RL "$HOME/.config/fish" "$SBX/home/.config/fish"
-		echo "Copied ~/.config/fish into sandbox '$SBX_NAME'"
-	fi
 else
 	AGENT="${AGENT:-$SBX_AGENT}" # -a beats SBX_AGENT from config
 	case "$AGENT" in
@@ -282,6 +267,41 @@ else
 		;;
 	esac
 	AGENT_CMD+=("${AGENT_EXTRA[@]}")
+fi
+
+# all checks passed: only now touch the disk
+# set up the sandbox dirs (skipped for a dry run, which changes nothing)
+if [[ "$DRYRUN" -eq 0 ]]; then
+if [[ ! -d "$SBX/home" ]]; then
+	mkdir -p "$SBX/home"
+	chmod 700 "$SBX" "$SBX/home"
+	if [[ -f "$HOME/.gitconfig" ]]; then
+		cp "$HOME/.gitconfig" "$SBX/home/.gitconfig"
+	fi
+	echo "Created sandbox '$SBX_NAME' at $SBX"
+fi
+# persistent per-sandbox /tmp (also created for sandboxes made before this existed)
+if [[ ! -d "$SBX/tmp" ]]; then
+	mkdir -p "$SBX/tmp"
+	chmod 1777 "$SBX/tmp"
+fi
+# per-sandbox rw known_hosts, seeded from the host (also fills the empty
+# mount-point file left behind by older versions that bound the host one)
+if [[ ! -s "$SBX/home/.ssh/known_hosts" && -f "$HOME/.ssh/known_hosts" ]]; then
+	mkdir -p "$SBX/home/.ssh"
+	chmod 700 "$SBX/home/.ssh"
+	# the old mount-point file is empty and 0444, so remove instead of overwrite
+	rm -f "$SBX/home/.ssh/known_hosts"
+	cp "$HOME/.ssh/known_hosts" "$SBX/home/.ssh/known_hosts"
+fi
+fi
+# first fish start in this sandbox: seed it with a copy (not a bind) of the
+# host fish config; -L so symlinked files become real files
+if [[ "$DRYRUN" -eq 0 && ${#USER_CMD[@]} -gt 0 && "$(basename "${USER_CMD[0]}")" == "fish" &&
+	! -e "$SBX/home/.config/fish" && -d "$HOME/.config/fish" ]]; then
+	mkdir -p "$SBX/home/.config"
+	cp -RL "$HOME/.config/fish" "$SBX/home/.config/fish"
+	echo "Copied ~/.config/fish into sandbox '$SBX_NAME'"
 fi
 
 # claude rewrites ~/.claude.json via write-temp-then-rename, which fails on a
@@ -372,7 +392,8 @@ for d in "${AGENT_DIRS[@]}"; do
 	# file needs its whole dir: agents save via write-temp-then-rename, which
 	# fails on a bind-mounted file. That exposes the file's siblings too, so
 	# refuse $HOME and its hidden top-level dirs (~/.ssh, ~/.gnupg, ~/.config).
-	[[ -d "$d" && ! -L "$d" ]] || continue
+	[[ -d "$d" ]] || continue
+	d=$(realpath -- "$d") # e.g. ~/.claude -> a dotfiles repo
 	while IFS= read -r -d '' link; do
 		t=$(realpath -e -- "$link" 2>/dev/null) || continue
 		[[ "$t" != "$d"/* ]] || continue
@@ -428,9 +449,15 @@ fi
 if [[ "$SBX_X11" == "1" && -n "${XAUTHORITY:-}" && -f "$XAUTHORITY" ]]; then
 	BWRAP_ARGS+=(--ro-bind "$XAUTHORITY" "$XAUTHORITY")
 fi
-if [[ "$SBX_SSH_AGENT" == "1" && -n "${SSH_AUTH_SOCK:-}" ]]; then
-	maybe ro-bind "$HOME/.ssh/id_ed25519.pub"
-	BWRAP_ARGS+=(--ro-bind "$SSH_AUTH_SOCK" "$SSH_AUTH_SOCK")
+SSH_BOUND=0
+if [[ "$SBX_SSH_AGENT" == "1" ]]; then
+	if [[ -S "${SSH_AUTH_SOCK:-}" ]]; then
+		maybe ro-bind "$HOME/.ssh/id_ed25519.pub"
+		BWRAP_ARGS+=(--ro-bind "$SSH_AUTH_SOCK" "$SSH_AUTH_SOCK")
+		SSH_BOUND=1
+	else
+		echo "Warning: SBX_SSH_AGENT=1 but no agent socket at '${SSH_AUTH_SOCK:-}'; starting without it" >&2
+	fi
 fi
 [[ "$SBX_NET" == "0" ]] && BWRAP_ARGS+=(--unshare-net)
 # host gh login: hand over the token (works with keyring storage too); exported
@@ -473,12 +500,17 @@ BWRAP_ARGS+=(--chdir "${PATHS[0]}" --die-with-parent -- "${AGENT_CMD[@]}")
 ENV_KEEP=(HOME PATH USER LOGNAME SHELL TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION
 	LANG LANGUAGE TZ EDITOR VISUAL PAGER NO_COLOR "${SBX_ENV[@]}")
 [[ "$SBX_X11" == "1" ]] && ENV_KEEP+=(DISPLAY XAUTHORITY)
-[[ "$SBX_SSH_AGENT" == "1" ]] && ENV_KEEP+=(SSH_AUTH_SOCK)
+[[ "$SSH_BOUND" == "1" ]] && ENV_KEEP+=(SSH_AUTH_SOCK)
 [[ "$SBX_GH" == "1" ]] && ENV_KEEP+=(GH_TOKEN)
 for v in $(compgen -e); do
 	# shellcheck disable=SC2163 # un-export the variable named by $v
 	[[ "$v" == LC_* || " ${ENV_KEEP[*]} " == *" $v "* ]] || export -n "$v"
 done
+# exported functions (BASH_FUNC_*) aren't listed by compgen -e
+while read -r _ _ f; do
+	# shellcheck disable=SC2163 # un-export the function named by $f
+	export -nf "$f"
+done < <(declare -Fx)
 
 # human-readable view of BWRAP_ARGS plus what the sandbox gets (-n/-d);
 # env lists names only, never values
