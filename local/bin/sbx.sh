@@ -9,7 +9,7 @@ set -euo pipefail
 
 usage() {
 	cat <<EOF
-Usage: $0 [-dN] [-p name] [-s session] [-a agent] [-o arg]... [path...] [-- cmd [args...]]
+Usage: $0 [-dnN] [-p name] [-s session] [-a agent] [-o arg]... [path...] [-- cmd [args...]]
        $0 -L
   Paths are bound rw; the first must be a directory (used as working
   directory). They can be left out with -p if the sandbox config sets
@@ -17,7 +17,8 @@ Usage: $0 [-dN] [-p name] [-s session] [-a agent] [-o arg]... [path...] [-- cmd 
   -- cmd: run cmd (e.g. fish) instead of the agent
   -a agent: 'claude' (default), 'codex', 'opencode', 'omp' or 'gemini';
             default can be set with SBX_AGENT=... in config
-  -d: debug: print bwrap args and run bash (or the -- cmd)
+  -d: debug: print the sandbox layout and run bash (or the -- cmd)
+  -n: dry run: print the sandbox layout and exit, changing nothing
   -N: no network (--unshare-net), same as SBX_NET=0 in config
   -p name: sandbox name (default: the -s session name if no paths are given,
            else <basename>-<sha256(realpath)[:8]> of first path)
@@ -33,15 +34,17 @@ SBX_ROOT="${SBX_ROOT:-$HOME/.sandboxes}"
 SESSION_NAME=""
 AGENT=""
 DEBUG=0
+DRYRUN=0
 AGENT_EXTRA=()
 SBX_NAME=""
 NO_NET=0
 LIST=0
 VALUE_IDX=0 # index of the last argument consumed as a separate option value
 
-while getopts ":dNLp:s:a:o:" opt; do
+while getopts ":dnNLp:s:a:o:" opt; do
 	case "$opt" in
 	d) DEBUG=1 ;;
+	n) DRYRUN=1 ;;
 	N) NO_NET=1 ;;
 	L) LIST=1 ;;
 	p) SBX_NAME="$OPTARG" ;;
@@ -157,6 +160,8 @@ if [[ ${#PATHS[@]} -eq 0 && ! -d "$SBX" ]]; then
 	echo "  mkdir $SBX and put SBX_PATHS=(<path>...) in $SBX/config"
 	exit 1
 fi
+# set up the sandbox dirs (skipped for a dry run, which changes nothing)
+if [[ "$DRYRUN" -eq 0 ]]; then
 if [[ ! -d "$SBX/home" ]]; then
 	mkdir -p "$SBX/home"
 	chmod 700 "$SBX" "$SBX/home"
@@ -178,6 +183,7 @@ if [[ ! -s "$SBX/home/.ssh/known_hosts" && -f "$HOME/.ssh/known_hosts" ]]; then
 	# the old mount-point file is empty and 0444, so remove instead of overwrite
 	rm -f "$SBX/home/.ssh/known_hosts"
 	cp "$HOME/.ssh/known_hosts" "$SBX/home/.ssh/known_hosts"
+fi
 fi
 
 # per-project config (host side only, never bound into the sandbox)
@@ -240,7 +246,7 @@ elif [[ ${#USER_CMD[@]} -gt 0 ]]; then
 	AGENT_CMD=("${USER_CMD[@]}")
 	# first fish start in this sandbox: seed it with a copy (not a bind) of the
 	# host fish config; -L so symlinked files become real files
-	if [[ "$(basename "${USER_CMD[0]}")" == "fish" && ! -e "$SBX/home/.config/fish" && -d "$HOME/.config/fish" ]]; then
+	if [[ "$DRYRUN" -eq 0 && "$(basename "${USER_CMD[0]}")" == "fish" && ! -e "$SBX/home/.config/fish" && -d "$HOME/.config/fish" ]]; then
 		mkdir -p "$SBX/home/.config"
 		cp -RL "$HOME/.config/fish" "$SBX/home/.config/fish"
 		echo "Copied ~/.config/fish into sandbox '$SBX_NAME'"
@@ -279,7 +285,7 @@ fi
 # claude rewrites ~/.claude.json via write-temp-then-rename, which fails on a
 # bind-mounted file (EBUSY), so the file itself can't be bound. Move it into
 # ~/.claude (bound as a dir), symlink it, and point CLAUDE_CONFIG_DIR there.
-if [[ -d "$HOME/.claude" && ! -L "$HOME/.claude.json" ]]; then
+if [[ "$DRYRUN" -eq 0 && -d "$HOME/.claude" && ! -L "$HOME/.claude.json" ]]; then
 	if [[ -f "$HOME/.claude.json" ]]; then
 		if [[ -e "$HOME/.claude/.claude.json" ]]; then
 			echo "Error: ~/.claude.json is a regular file but ~/.claude/.claude.json already exists; resolve manually"
@@ -427,7 +433,9 @@ fi
 [[ "$SBX_NET" == "0" ]] && BWRAP_ARGS+=(--unshare-net)
 # host gh login: hand over the token (works with keyring storage too); exported
 # rather than --setenv so it doesn't show up in bwrap's argv
-if [[ "$SBX_GH" == "1" ]]; then
+if [[ "$SBX_GH" == "1" && "$DRYRUN" -eq 1 ]]; then
+	export GH_TOKEN="(dry run)" # only to show up in the layout's env list
+elif [[ "$SBX_GH" == "1" ]]; then
 	if gh_token=$(gh auth token 2>/dev/null) && [[ -n "$gh_token" ]]; then
 		export GH_TOKEN="$gh_token"
 	else
@@ -470,9 +478,78 @@ for v in $(compgen -e); do
 	[[ "$v" == LC_* || " ${ENV_KEEP[*]} " == *" $v "* ]] || export -n "$v"
 done
 
+# human-readable view of BWRAP_ARGS plus what the sandbox gets (-n/-d);
+# env lists names only, never values
+function bind_note() {
+	local d=$1 x
+	[[ "$d" == "$HOME" ]] && { echo "sandbox home"; return; }
+	[[ "$d" == /tmp ]] && { echo "sandbox tmp"; return; }
+	[[ "$d" == "${PATHS[0]}" ]] && { echo "project, cwd"; return; }
+	for x in "${PATHS[@]}"; do [[ "$d" == "$x" ]] && { echo "project"; return; }; done
+	for x in "${SBX_EXTRA_RO_BINDS[@]}"; do [[ "$d" == "$x" ]] && { echo "extra ro"; return; }; done
+	for x in "${AGENT_DIRS[@]}"; do [[ "$d" == "$x" ]] && { echo "agent config, shared"; return; }; done
+	for x in "${LINK_TARGETS[@]}"; do [[ "$d" == "$x" ]] && { echo "agent config link target, shared"; return; }; done
+	return 0
+}
+function print_layout() {
+	local i=0 a kind src dest note net=on ns=() envs=() cmd=() cwd=""
+	if [[ -d "$SBX/home" ]]; then
+		echo "sandbox $SBX"
+	else
+		echo "sandbox $SBX (would be created)"
+	fi
+	while ((i < ${#BWRAP_ARGS[@]})); do
+		a=${BWRAP_ARGS[i]}
+		case "$a" in
+		--bind | --ro-bind | --dev-bind)
+			src=${BWRAP_ARGS[i + 1]} dest=${BWRAP_ARGS[i + 2]}
+			case "$a" in --bind) kind=rw ;; --ro-bind) kind=ro ;; *) kind=dev ;; esac
+			[[ "$src" == "$dest" ]] && src="" || src=" <- $src"
+			note=$(bind_note "$dest")
+			printf '%-6s %s%s%s\n' "$kind" "$dest" "$src" "${note:+  ($note)}"
+			i=$((i + 3))
+			;;
+		--symlink)
+			printf '%-6s %s -> %s\n' link "${BWRAP_ARGS[i + 2]}" "${BWRAP_ARGS[i + 1]}"
+			i=$((i + 3))
+			;;
+		--setenv)
+			envs+=("${BWRAP_ARGS[i + 1]}")
+			i=$((i + 3))
+			;;
+		--proc | --dev | --tmpfs | --dir)
+			printf '%-6s %s\n' "${a#--}" "${BWRAP_ARGS[i + 1]}"
+			i=$((i + 2))
+			;;
+		--chdir)
+			cwd=${BWRAP_ARGS[i + 1]}
+			i=$((i + 2))
+			;;
+		--unsetenv | --perms) i=$((i + 2)) ;;
+		--unshare-* | --new-session)
+			[[ "$a" == --unshare-net ]] && net=off
+			ns+=("${a#--}")
+			i=$((i + 1))
+			;;
+		--)
+			cmd=("${BWRAP_ARGS[@]:i+1}")
+			break
+			;;
+		*) i=$((i + 1)) ;;
+		esac
+	done
+	read -ra envs <<<"$( (compgen -e; printf '%s\n' "${envs[@]}") | sort -u | tr '\n' ' ')"
+	printf '%-6s %s\n' ns "${ns[*]}" net "$net" cwd "$cwd" env "${envs[*]}"
+	printf '%-6s' cmd
+	printf ' %q' "${cmd[@]}"
+	echo
+}
+if [[ "$DRYRUN" -eq 1 ]]; then
+	print_layout
+	exit 0
+fi
 if [[ "$DEBUG" -eq 1 ]]; then
-	echo "SANDBOX: $SBX"
-	echo "ARGS: ${BWRAP_ARGS[*]}"
+	print_layout
 fi
 
 exec bwrap "${BWRAP_ARGS[@]}"
