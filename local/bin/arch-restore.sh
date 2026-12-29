@@ -22,7 +22,7 @@ sudo pacman -S --needed --noconfirm fish fisher git base-devel ripgrep rustup la
     lnav docker docker-compose tree-sitter-cli difftastic ntfsprogs ttf-ubuntu-mono-nerd inetutils
 
 # uncomment below if you want to install latex (it downloads 750 MB and installs 2GB)
-# sudo pacman -S --needed --noconfirm texlive-latexextra texlive-fontsextra
+# sudo pacman -S --needed --noconfirm texlive-binextra texlive-latexextra texlive-fontsextra texlive-fontsrecommended
 
 # rust
 echo "=> installing rust"
