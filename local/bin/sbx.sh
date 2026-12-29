@@ -37,6 +37,8 @@ config (bash, sourced on the host; never visible inside):
   SBX_PATHS=(/abs/path ...)        rw binds, first is the cwd (if no paths given)
   SBX_EXTRA_RO_BINDS=(/abs/path ...)  ro binds
   SBX_AGENT=claude                 default agent (-a overrides)
+  SBX_CLAUDE_PROFILE=work          required for Claude launches; uses ~/.claude-work
+                                  (set to 'default' to use ~/.claude)
   SBX_NET=0                        no network (like -N)
   SBX_X11=1 SBX_WAYLAND=1 SBX_PIPEWIRE=1 SBX_GPU=1 SBX_KVM=1 SBX_UDMABUF=1
   SBX_SSH_AGENT=1                  agent socket + ~/.ssh/id_ed25519.pub
@@ -187,6 +189,7 @@ fi
 # shellcheck disable=SC2034 # some are only read indirectly, via the OPTIN table
 SBX_X11=0 SBX_GPU=0 SBX_KVM=0 SBX_UDMABUF=0 SBX_WAYLAND=0 SBX_PIPEWIRE=0
 SBX_SSH_AGENT=0 SBX_GH=0 SBX_NET=1 SBX_AGENT=claude
+unset SBX_CLAUDE_PROFILE
 SBX_PATHS=() SBX_EXTRA_RO_BINDS=() SBX_ENV=()
 if [[ -f "$SBX/config" ]]; then
     # a syntax error would otherwise leave the rest of this script half-parsed
@@ -258,6 +261,18 @@ else
     AGENT_CMD+=("${AGENT_EXTRA[@]}")
 fi
 
+if [[ "${AGENT_CMD[0]##*/}" == claude && -z "${SBX_CLAUDE_PROFILE:-}" ]]; then
+    die "Claude requires SBX_CLAUDE_PROFILE in $SBX/config" \
+        "  Set SBX_CLAUDE_PROFILE=work, SBX_CLAUDE_PROFILE=private, or SBX_CLAUDE_PROFILE=default to use ~/.claude."
+fi
+SBX_CLAUDE_PROFILE="${SBX_CLAUDE_PROFILE-default}"
+[[ "$SBX_CLAUDE_PROFILE" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] ||
+    die "invalid SBX_CLAUDE_PROFILE in $SBX/config: '$SBX_CLAUDE_PROFILE' (use letters, digits, underscores or hyphens, starting with a letter or digit)"
+CLAUDE_DIR="$HOME/.claude"
+if [[ "$SBX_CLAUDE_PROFILE" != default ]]; then
+    CLAUDE_DIR+="-$SBX_CLAUDE_PROFILE"
+fi
+
 # Everything that writes to disk; only runs once all checks passed, and never
 # for a dry run.
 function setup_sandbox() {
@@ -290,6 +305,10 @@ function setup_sandbox() {
         mkdir -p "$SBX/home/.config"
         cp -RL "$HOME/.config/fish" "$SBX/home/.config/fish"
         echo "Copied ~/.config/fish into sandbox '$SBX_NAME'"
+    fi
+    if [[ "$SBX_CLAUDE_PROFILE" != default ]]; then
+        (umask 077; mkdir -p -- "$CLAUDE_DIR")
+        return
     fi
     # claude rewrites ~/.claude.json via write-temp-then-rename, which fails on
     # a bind-mounted file (EBUSY), so the file itself can't be bound. Move it
@@ -327,7 +346,7 @@ BWRAP_ARGS=(
     --unshare-ipc
     --unshare-uts
     --setenv XDG_RUNTIME_DIR "$RUNTIME_DIR"
-    --setenv CLAUDE_CONFIG_DIR "$HOME/.claude"
+    --setenv CLAUDE_CONFIG_DIR "$CLAUDE_DIR"
     --setenv GIT_SSH_COMMAND "ssh -F /dev/null"
     --setenv PATH "$HOME/.cargo/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 )
@@ -356,12 +375,12 @@ maybe ro-bind "$HOME/.config/git/allowed_signers"
 maybe ro-bind "$HOME/.risc0"
 maybe bind "$HOME/.e16"
 
-# Deliberate exception: agent config/auth/sessions are shared with the host
-# (and thus between all sandboxes) so login and session resume keep working.
+# Agent config/auth/sessions are shared with the host. For Claude, share only
+# the selected profile so login and session resume follow that profile.
 AGENT_DIRS=(
     "$HOME/.codex"
     "$HOME/.gemini"
-    "$HOME/.claude" # also holds the ~/.claude.json symlink target
+    "$CLAUDE_DIR"
     "$HOME/.local/bin/claude"
     "$HOME/.local/share/claude"
     "$HOME/.local/state/claude"
@@ -373,7 +392,12 @@ AGENT_DIRS=(
 )
 LINK_TARGETS=()
 for d in "${AGENT_DIRS[@]}"; do
-    maybe bind "$d"
+    if [[ "$d" == "$CLAUDE_DIR" && "$SBX_CLAUDE_PROFILE" != default ]]; then
+        # Show the profile mount in dry runs even before the directory exists.
+        BWRAP_ARGS+=(--bind "$d" "$d")
+    else
+        maybe bind "$d"
+    fi
     # config symlinked from elsewhere (e.g. ~/.claude/settings.json -> a
     # dotfiles repo) would dangle inside, so bind the link targets. A linked
     # file needs its whole dir: agents save via write-temp-then-rename, which
@@ -470,6 +494,17 @@ done < <(
     } | awk -F'\t' '{ s = $2; print gsub("/", "/", s) "\t" $0 }' | sort -n -s -k1,1
 )
 
+# Herdr registers an absolute hook path under ~/.claude. The hook may have
+# moved into the selected profile along with the rest of the Claude config.
+if [[ "$SBX_CLAUDE_PROFILE" != default ]]; then
+    herdr_hook="$HOME/.claude/hooks/herdr-agent-state.sh"
+    if [[ -f "$herdr_hook" ]]; then
+        BWRAP_ARGS+=(--ro-bind "$herdr_hook" "$herdr_hook")
+    elif [[ -f "$CLAUDE_DIR/hooks/herdr-agent-state.sh" ]]; then
+        BWRAP_ARGS+=(--ro-bind "$CLAUDE_DIR/hooks/herdr-agent-state.sh" "$herdr_hook")
+    fi
+fi
+
 BWRAP_ARGS+=(--chdir "${PATHS[0]}" --die-with-parent -- "${AGENT_CMD[@]}")
 
 # Pass only an allowlist of the host environment, so host tool settings
@@ -477,6 +512,8 @@ BWRAP_ARGS+=(--chdir "${PATHS[0]}" --die-with-parent -- "${AGENT_CMD[@]}")
 # rather than --clearenv/--setenv so values never end up in bwrap's argv.
 ENV_KEEP=(HOME PATH USER LOGNAME SHELL TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION
     LANG LANGUAGE TZ EDITOR VISUAL PAGER NO_COLOR "${SBX_ENV[@]}")
+# Herdr reads the agent hint from the host-visible bwrap process.
+ENV_KEEP+=(HERDR_AGENT)
 [[ "$SBX_X11" == "1" ]] && ENV_KEEP+=(DISPLAY XAUTHORITY)
 [[ "$SSH_BOUND" == "1" ]] && ENV_KEEP+=(SSH_AUTH_SOCK)
 [[ "$SBX_GH" == "1" ]] && ENV_KEEP+=(GH_TOKEN)
